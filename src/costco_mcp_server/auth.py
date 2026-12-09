@@ -2,7 +2,9 @@
 
 import json
 import logging
+import os
 import re
+import tempfile
 import time
 from pathlib import Path
 
@@ -46,6 +48,20 @@ _BROWSER_HEADERS = {
 }
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Write `text` readable by the owner only, replacing `path` atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def _load_config() -> dict:
     if CONFIG_FILE.exists():
         try:
@@ -56,8 +72,7 @@ def _load_config() -> dict:
 
 
 def _save_config(config: dict) -> None:
-    BASE_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(config, indent=2))
+    _write_private(CONFIG_FILE, json.dumps(config, indent=2))
 
 
 # Account names become directory names: no separators, no leading dot ("..").
@@ -86,9 +101,7 @@ def _load_account_auth(account: str) -> dict | None:
 
 
 def _save_account_auth(account: str, data: dict) -> None:
-    path = _account_auth_file(account)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2))
+    _write_private(_account_auth_file(account), json.dumps(data, indent=2))
 
 
 def _is_token_expired(id_token: str, buffer_seconds: int = 120) -> bool:
@@ -179,13 +192,31 @@ class CostcoAuth:
             self._account = account
         self._id_token: str | None = None
         self._refresh_token: str | None = None
+        # mtime of auth.json when last read or written here. B2C rotates the refresh token on
+        # every refresh, so a token saved by another process (CLI, a second server) must win.
+        self._mtime_ns: int | None = None
         self._load_from_disk()
 
     @property
     def account(self) -> str:
         return self._account
 
+    def _file_mtime_ns(self) -> int | None:
+        try:
+            return _account_auth_file(self._account).stat().st_mtime_ns
+        except FileNotFoundError:
+            return None
+
+    def _refresh_if_changed(self) -> None:
+        if self._file_mtime_ns() != self._mtime_ns:
+            self._load_from_disk()
+
+    def _save(self, data: dict) -> None:
+        _save_account_auth(self._account, data)
+        self._mtime_ns = self._file_mtime_ns()
+
     def _load_from_disk(self) -> None:
+        self._mtime_ns = self._file_mtime_ns()
         auth = _load_account_auth(self._account)
         if auth:
             self._id_token = auth.get("id_token")
@@ -194,9 +225,11 @@ class CostcoAuth:
 
     @property
     def is_authenticated(self) -> bool:
+        self._refresh_if_changed()
         return self._refresh_token is not None
 
     def get_bearer_token(self) -> str:
+        self._refresh_if_changed()
         if not self._refresh_token:
             raise RuntimeError(
                 f"Account '{self._account}' not authenticated. "
@@ -213,7 +246,7 @@ class CostcoAuth:
         if "refresh_token" in result:
             self._refresh_token = result["refresh_token"]
 
-        _save_account_auth(self._account, {
+        self._save({
             "id_token": self._id_token,
             "refresh_token": self._refresh_token,
         })
@@ -223,7 +256,7 @@ class CostcoAuth:
     def save_refresh_token(self, refresh_token: str) -> None:
         self._refresh_token = refresh_token
         self._id_token = None
-        _save_account_auth(self._account, {"refresh_token": refresh_token})
+        self._save({"refresh_token": refresh_token})
 
         # Register account in config
         config = _load_config()

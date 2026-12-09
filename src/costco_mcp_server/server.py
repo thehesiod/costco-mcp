@@ -1,8 +1,10 @@
 """Costco MCP Server - warehouse receipts and online orders, multi-account."""
 
+import getpass
 import json
 import logging
 import sys
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from mcp.server.mcpserver import MCPServer
@@ -28,16 +30,30 @@ def _get_api(account: str = "") -> CostcoAPI:
     return _apis[key]
 
 
-def _default_date_range() -> tuple[str, str]:
-    now = datetime.now()
-    start = now - timedelta(days=90)
-    return f"{start.month}/{start.day:02d}/{start.year}", f"{now.month}/{now.day:02d}/{now.year}"
+DEFAULT_RANGE_DAYS = 90
 
 
-def _default_date_range_iso() -> tuple[str, str]:
-    now = datetime.now()
-    start = now - timedelta(days=90)
-    return f"{start.year}-{start.month}-{start.day:02d}", f"{now.year}-{now.month}-{now.day:02d}"
+def _fill_date_range(start: str, end: str, fmt: str, render: Callable[[datetime], str]) -> tuple[str, str]:
+    """Fill whichever bound is missing: end defaults to today, start to 90 days before end.
+
+    A single given date is kept (previously it was silently replaced by the last 90 days).
+    """
+    if start and end:
+        return start, end  # passed through untouched, as before
+    end_dt = datetime.strptime(end, fmt) if end else datetime.now()
+    if not end:
+        end = render(end_dt)
+    return start or render(end_dt - timedelta(days=DEFAULT_RANGE_DAYS)), end
+
+
+def _date_range(start: str, end: str) -> tuple[str, str]:
+    """M/DD/YYYY, as the receipts API expects."""
+    return _fill_date_range(start, end, "%m/%d/%Y", lambda d: f"{d.month}/{d.day:02d}/{d.year}")
+
+
+def _date_range_iso(start: str, end: str) -> tuple[str, str]:
+    """YYYY-M-DD, as the online-orders API expects."""
+    return _fill_date_range(start, end, "%Y-%m-%d", lambda d: f"{d.year}-{d.month}-{d.day:02d}")
 
 
 @mcp.tool()
@@ -87,13 +103,12 @@ def list_warehouse_receipts(
     and transaction barcode (use barcode with get_receipt_detail for full items).
 
     Args:
-        start_date: Start date as M/DD/YYYY (e.g. "1/01/2026"). Defaults to 90 days ago.
+        start_date: Start date as M/DD/YYYY (e.g. "1/01/2026"). Defaults to 90 days before end_date.
         end_date: End date as M/DD/YYYY (e.g. "3/31/2026"). Defaults to today.
         document_type: Filter: "all", "warehouse", "gas", "carwash". Defaults to "all".
         account: Account name (optional, uses default).
     """
-    if not start_date or not end_date:
-        start_date, end_date = _default_date_range()
+    start_date, end_date = _date_range(start_date, end_date)
 
     result = _get_api(account).list_receipts(start_date, end_date, document_type, "all")
     return json.dumps(result, indent=2)
@@ -129,15 +144,14 @@ def list_online_orders(
     and line items with descriptions and shipping info.
 
     Args:
-        start_date: Start date as YYYY-M-DD (e.g. "2026-1-01"). Defaults to 90 days ago.
+        start_date: Start date as YYYY-M-DD (e.g. "2026-1-01"). Defaults to 90 days before end_date.
         end_date: End date as YYYY-M-DD (e.g. "2026-3-31"). Defaults to today.
         warehouse_number: Warehouse number (default "847").
         page_number: Page number for pagination (default 1).
         page_size: Results per page (default 25).
         account: Account name (optional, uses default).
     """
-    if not start_date or not end_date:
-        start_date, end_date = _default_date_range_iso()
+    start_date, end_date = _date_range_iso(start_date, end_date)
 
     result = _get_api(account).list_online_orders(
         start_date, end_date, warehouse_number, page_number, page_size
@@ -156,12 +170,11 @@ def get_all_receipt_details(
     Fetches the receipt list then retrieves full details for each one.
 
     Args:
-        start_date: Start date as M/DD/YYYY. Defaults to 90 days ago.
+        start_date: Start date as M/DD/YYYY. Defaults to 90 days before end_date.
         end_date: End date as M/DD/YYYY. Defaults to today.
         account: Account name (optional, uses default).
     """
-    if not start_date or not end_date:
-        start_date, end_date = _default_date_range()
+    start_date, end_date = _date_range(start_date, end_date)
 
     api = _get_api(account)
     list_result = api.list_receipts(start_date, end_date, "all", "all")
@@ -211,7 +224,7 @@ def main():
         print(f"Default: {get_default_account() or '(none)'}")
         print()
         print("To add an account:")
-        print("  costco-mcp-server --save-token <ACCOUNT_NAME> <REFRESH_TOKEN>")
+        print("  costco-mcp-server --save-token <ACCOUNT_NAME>      # prompts for the token")
         print()
         print("To get a refresh token:")
         print("  1. Log into costco.com in a browser")
@@ -221,11 +234,21 @@ def main():
 
     if "--save-token" in sys.argv:
         idx = sys.argv.index("--save-token")
-        if idx + 2 >= len(sys.argv):
-            print("Usage: costco-mcp-server --save-token <ACCOUNT_NAME> <REFRESH_TOKEN>", file=sys.stderr)
+        if idx + 1 >= len(sys.argv):
+            print("Usage: costco-mcp-server --save-token <ACCOUNT_NAME>", file=sys.stderr)
             sys.exit(1)
         name = sys.argv[idx + 1]
-        token = sys.argv[idx + 2]
+        if idx + 2 < len(sys.argv):
+            # Still accepted, but argv is visible to other local users and lands in shell history.
+            print("Warning: pass the token at the prompt or on stdin, not on the command line.", file=sys.stderr)
+            token = sys.argv[idx + 2]
+        elif sys.stdin.isatty():
+            token = getpass.getpass("Refresh token: ")
+        else:
+            token = sys.stdin.readline()
+        if not (token := token.strip()):
+            print("No refresh token given.", file=sys.stderr)
+            sys.exit(1)
         auth = CostcoAuth(name)
         auth.save_refresh_token(token)
         print(f"Token saved for account '{name}'")

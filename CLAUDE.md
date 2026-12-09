@@ -19,6 +19,8 @@ src/costco_mcp_server/
 
 - Costco's SPA uses Azure AD B2C OAuth2. Tenant + policy + client IDs are **public** (ship in Costco's own browser JS) and hardcoded in `auth.py`.
 - Refresh tokens live in `~/.costco-mcp/accounts/<name>/auth.json`. Valid ~90 days.
+- `auth.json` and `config.json` are written owner-only (0600) through a temp file (`_write_private`). `CostcoAuth` re-reads `auth.json` when its mtime changes, because B2C rotates the refresh token on every refresh: a token saved by the CLI or another server process must replace the one in memory.
+- GraphQL responses with `errors` and no data raise `CostcoAPIError` (`_check_graphql`); never return them as an empty result.
 - Bearer tokens (`id_token`) are minted on demand, cached in memory with a 120-second expiry buffer (`_is_token_expired`).
 - No ROPC (resource owner password credentials) — initial auth requires a browser login to Costco's MFA flow. After that, it's pure API via the refresh token.
 - **`client-identifier` header** (`api.py:CLIENT_IDENTIFIER`) must be the exact value `481b1aec-aa3b-454b-b81b-48187e28f205`. Random UUIDs cause 401. This appears to be a static per-app identifier (not per-user), copied from Costco's browser bundle.
@@ -34,7 +36,7 @@ src/costco_mcp_server/
 
 Two paths:
 
-1. **Manual**: user opens Costco in their browser, reads `msal.*.refreshtoken` from localStorage (DevTools → Application tab), copies the `secret` field, calls `save_refresh_token` or `costco-mcp-server --save-token <name> <token>`.
+1. **Manual**: user opens Costco in their browser, reads `msal.*.refreshtoken` from localStorage (DevTools → Application tab), copies the `secret` field, calls `save_refresh_token` or `costco-mcp-server --save-token <name>` (prompts for the token, or reads stdin; a token on argv still works but warns).
 2. **Semi-automated** (recommended): `costco-auth-browser` launches Chrome with remote debugging on port 9223 and a persistent profile. A separate `chrome-devtools-mcp` instance (pointed at that port) lets Claude read localStorage and call `save_refresh_token` automatically.
 
 The refresh token is stored as Azure MSAL's base64-like secret, not a JWT. `auth.py` doesn't parse it — just POSTs it to the token endpoint.
@@ -85,7 +87,7 @@ uv run costco-mcp-server
 uv run costco-auth-browser
 
 # One-shot token save (useful after manual extraction)
-uv run costco-mcp-server --save-token personal <REFRESH_TOKEN>
+uv run costco-mcp-server --save-token personal   # prompts for the token
 ```
 
 ### Adding a tool

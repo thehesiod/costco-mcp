@@ -75,10 +75,17 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Install mcp-publisher
+        # Pinned release + checksum: this job holds id-token: write, so it must not run whatever "latest" is.
+        # To upgrade, take the new tag and its asset digest from
+        # `gh api repos/modelcontextprotocol/registry/releases/tags/<tag>`.
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.23
+          MCP_PUBLISHER_SHA256: d338561760933e87af6dfce4673b0b9e76d2bb7b954f8d090a9285a77a2d449c
         run: |
           set -e
           curl -fsSL -o /tmp/mcp-publisher.tar.gz \
-            https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
           tar xzf /tmp/mcp-publisher.tar.gz -C /tmp
           sudo install -m 0755 /tmp/mcp-publisher /usr/local/bin/mcp-publisher
           mcp-publisher --version
