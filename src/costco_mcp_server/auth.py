@@ -139,7 +139,9 @@ def _migrate_legacy() -> None:
             payload = jwt.decode(id_token, options={"verify_signature": False})
             email = payload.get("email", "")
             if email:
-                account_name = email.split("@")[0]
+                derived = email.split("@")[0]
+                # The email's local part can hold characters account names don't allow (e.g. o'brien).
+                account_name = derived if _ACCOUNT_RE.fullmatch(derived) else "default"
         except jwt.DecodeError:
             pass
 
