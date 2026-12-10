@@ -27,7 +27,7 @@ Available on the [MCP Registry](https://registry.modelcontextprotocol.io) as `io
 - **`list_online_orders`** — Costco.com orders for a date range (order number, status, items, totals)
 
 ### Products
-- **`lookup_products`** — Resolve item numbers to full product names + departments. Uses a local SQLite cache (`~/.costco-mcp/products.db`) so repeated lookups are free.
+- **`lookup_products`** — Resolve item numbers to full product names (department numbers from receipts are cached alongside, but this tool returns names only). Uses a local SQLite cache (`~/.costco-mcp/products.db`) so repeated lookups are free.
 
 ### Authentication
 - **`check_auth_status`** — Report token freshness and list configured accounts
@@ -80,8 +80,10 @@ Costco doesn't expose a public OAuth app, so refresh tokens are extracted from y
 
 ```bash
 uvx --from "costco-mcp-server @ git+https://github.com/thehesiod/costco-mcp" \
-    costco-mcp-server --save-token personal <REFRESH_TOKEN>
+    costco-mcp-server --save-token personal
 ```
+
+It prompts for the token (or reads it from stdin), so it stays out of shell history and the process list.
 
 ## Multi-Account
 

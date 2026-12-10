@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from curl_cffi import requests as curl_requests
+from mcp.server.mcpserver.exceptions import ToolError
 
 from costco_mcp_server.auth import CostcoAuth, WCS_CLIENT_ID
 from costco_mcp_server.product_cache import get_cached_names, store_names
@@ -14,6 +15,22 @@ from costco_mcp_server.product_cache import get_cached_names, store_names
 _IMPERSONATE = "chrome131"
 
 logger = logging.getLogger(__name__)
+
+
+class CostcoAPIError(ToolError):
+    """Costco's GraphQL endpoint answered with errors and no data."""
+
+
+def _check_graphql(body: dict, endpoint: str) -> dict:
+    """Raise when a GraphQL response carries errors but no usable data.
+
+    Without this, `{"data": null, "errors": [...]}` reads as an empty result (or crashes on
+    `None.get`). Partial results keep their `errors` key and are returned as-is.
+    """
+    if (errors := body.get("errors")) and not any((body.get("data") or {}).values()):
+        messages = "; ".join(str(e.get("message", e)) for e in errors[:5])
+        raise CostcoAPIError(f"Costco GraphQL error from {endpoint}: {messages}")
+    return body
 
 GRAPHQL_ENDPOINT = "https://ecom-api.costco.com/ebusiness/order/v1/orders/graphql"
 PRODUCT_GRAPHQL_ENDPOINT = "https://ecom-api.costco.com/ebusiness/product/v1/products/graphql"
@@ -224,7 +241,7 @@ class CostcoAPI:
                 self._auth._id_token = None  # force refresh
                 continue
             resp.raise_for_status()
-            return resp.json()
+            return _check_graphql(resp.json(), GRAPHQL_ENDPOINT)
 
         raise RuntimeError("Authentication failed after retry")
 
@@ -256,7 +273,7 @@ class CostcoAPI:
         Also caches department numbers for each item in the local product DB.
 
         Args:
-            barcode: Transaction barcode from list_receipts (e.g. "21126700703332602262040")
+            barcode: Transaction barcode from list_receipts (e.g. "21100000000000000000000")
         """
         result = self._post(QUERY_RECEIPT_DETAIL, {
             "barcode": barcode,
@@ -352,7 +369,7 @@ class CostcoAPI:
                     self._auth._id_token = None
                     continue
                 resp.raise_for_status()
-                data = resp.json()
+                data = _check_graphql(resp.json(), PRODUCT_GRAPHQL_ENDPOINT)
                 for item in data.get("data", {}).get("products", {}).get("catalogData", []):
                     desc = item.get("description", {}).get("shortDescription", "")
                     if desc:  # don't cache empty descriptions
