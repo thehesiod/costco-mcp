@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -59,8 +60,19 @@ def _save_config(config: dict) -> None:
     CONFIG_FILE.write_text(json.dumps(config, indent=2))
 
 
+# Account names become directory names: no separators, no leading dot ("..").
+# Dots, "+" and "@" stay allowed for names derived from email addresses.
+_ACCOUNT_RE = re.compile(r"[A-Za-z0-9_+@-][A-Za-z0-9._+@-]{0,63}")
+
+
+def _check_account(account: str) -> str:
+    if not _ACCOUNT_RE.fullmatch(account):
+        raise ValueError(f"Invalid account name {account!r}: use letters, digits and . _ + @ - (max 64, no leading dot)")
+    return account
+
+
 def _account_auth_file(account: str) -> Path:
-    return ACCOUNTS_DIR / account / "auth.json"
+    return ACCOUNTS_DIR / _check_account(account) / "auth.json"
 
 
 def _load_account_auth(account: str) -> dict | None:
@@ -127,7 +139,9 @@ def _migrate_legacy() -> None:
             payload = jwt.decode(id_token, options={"verify_signature": False})
             email = payload.get("email", "")
             if email:
-                account_name = email.split("@")[0]
+                derived = email.split("@")[0]
+                # The email's local part can hold characters account names don't allow (e.g. o'brien).
+                account_name = derived if _ACCOUNT_RE.fullmatch(derived) else "default"
         except jwt.DecodeError:
             pass
 
