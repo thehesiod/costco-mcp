@@ -20,8 +20,15 @@ logger = logging.getLogger(__name__)
 
 # Azure AD B2C static configuration for Costco
 TENANT_ID = "e0714dd4-784d-46d6-a278-3e29553483eb"
-POLICY_NAME = "b2c_1a_sso_wcs_signup_signin_214"
+POLICY_NAME = os.environ.get("COSTCO_B2C_POLICY", "b2c_1a_sso_wcs_signup_signin_221")
 TOKEN_ENDPOINT = f"https://signin.costco.com/{TENANT_ID}/{POLICY_NAME}/oauth2/v2.0/token"
+
+_active_policy = POLICY_NAME
+_EXPECTED_POLICY_RE = re.compile(r"Expected Value\s*:\s*(B2C_1A_[A-Za-z0-9_]+)", re.IGNORECASE)
+
+
+def _token_endpoint(policy: str) -> str:
+    return f"https://signin.costco.com/{TENANT_ID}/{policy.lower()}/oauth2/v2.0/token"
 
 # Client IDs
 MSAL_CLIENT_ID = "a3a5186b-7c89-4b4c-93a8-dd604e930757"  # SPA / my-account app
@@ -114,6 +121,7 @@ def _is_token_expired(id_token: str, buffer_seconds: int = 120) -> bool:
 
 
 def _refresh_tokens(refresh_token: str) -> dict:
+    global _active_policy
     data = {
         "client_id": MSAL_CLIENT_ID,
         "scope": "openid profile offline_access",
@@ -121,12 +129,30 @@ def _refresh_tokens(refresh_token: str) -> dict:
         "refresh_token": refresh_token,
     }
     resp = curl_requests.post(
-        TOKEN_ENDPOINT,
+        _token_endpoint(_active_policy),
         data=data,
         headers=_BROWSER_HEADERS,
         impersonate=_IMPERSONATE,
         timeout=30,
     )
+    if resp.status_code == 400 and "AADB2C90088" in resp.text:
+        match = _EXPECTED_POLICY_RE.search(resp.text)
+        if match:
+            expected_policy = match.group(1).lower()
+            if expected_policy != _active_policy.lower():
+                logger.info(
+                    "B2C policy mismatch (%s -> %s), retrying token refresh",
+                    _active_policy,
+                    expected_policy,
+                )
+                _active_policy = expected_policy
+                resp = curl_requests.post(
+                    _token_endpoint(_active_policy),
+                    data=data,
+                    headers=_BROWSER_HEADERS,
+                    impersonate=_IMPERSONATE,
+                    timeout=30,
+                )
     resp.raise_for_status()
     return resp.json()
 
