@@ -1,5 +1,6 @@
 """Costco MCP Server - warehouse receipts and online orders, multi-account."""
 
+import argparse
 import getpass
 import json
 import logging
@@ -8,6 +9,8 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from mcp.server.mcpserver import MCPServer
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from costco_mcp_server.auth import CostcoAuth, list_accounts, get_default_account
 from costco_mcp_server.api import CostcoAPI
@@ -217,8 +220,36 @@ def lookup_products(item_numbers: str, warehouse_number: str = "847", account: s
     return json.dumps(result, indent=2)
 
 
+@mcp.custom_route("/health", methods=["GET"])
+async def health(_request: Request) -> JSONResponse:
+    """Liveness check that never contacts Costco."""
+    return JSONResponse({"status": "ok"})
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Costco MCP Server")
+    parser.add_argument("--setup", action="store_true", help="Show multi-account setup instructions")
+    parser.add_argument(
+        "--save-token",
+        nargs="+",
+        metavar="ACCOUNT",
+        help="Save a refresh token for ACCOUNT (reads from prompt or stdin)",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default="stdio",
+        help="MCP transport (default: stdio)",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP transport (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000, help="Bind port for HTTP transport (default: 8000)")
+    return parser.parse_args(argv)
+
+
 def main():
-    if "--setup" in sys.argv:
+    args = _parse_args()
+
+    if args.setup:
         print("Costco MCP Server - Multi-Account Setup")
         print(f"Accounts: {list_accounts() or '(none)'}")
         print(f"Default: {get_default_account() or '(none)'}")
@@ -232,16 +263,12 @@ def main():
         print("  3. Find the key containing 'refreshtoken', copy the 'secret' value")
         return
 
-    if "--save-token" in sys.argv:
-        idx = sys.argv.index("--save-token")
-        if idx + 1 >= len(sys.argv):
-            print("Usage: costco-mcp-server --save-token <ACCOUNT_NAME>", file=sys.stderr)
-            sys.exit(1)
-        name = sys.argv[idx + 1]
-        if idx + 2 < len(sys.argv):
+    if args.save_token:
+        name = args.save_token[0]
+        if len(args.save_token) > 1:
             # Still accepted, but argv is visible to other local users and lands in shell history.
             print("Warning: pass the token at the prompt or on stdin, not on the command line.", file=sys.stderr)
-            token = sys.argv[idx + 2]
+            token = args.save_token[1]
         elif sys.stdin.isatty():
             token = getpass.getpass("Refresh token: ")
         else:
@@ -255,7 +282,10 @@ def main():
         print(f"Accounts: {list_accounts()}")
         return
 
-    mcp.run(transport="stdio")
+    if args.transport == "streamable-http":
+        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+    else:
+        mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":
